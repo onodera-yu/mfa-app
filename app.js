@@ -203,7 +203,7 @@ function render() {
     const copy = el('button', 'copy');
     const who = el('span', 'who');
     if (account.issuer) who.append(el('b', '', account.issuer));
-    who.append(account.name);
+    if (account.name) who.append(el('span', '', account.name));
     const code = el('span', 'code');
     copy.append(who, code);
     const left = el('span', 'left');

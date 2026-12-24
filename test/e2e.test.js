@@ -232,6 +232,32 @@ describe('画面操作', { concurrency: 4, timeout: 90_000 }, () => {
     }
   }));
 
+  test('長いサービス名とアカウント名を、行を分けてすべて表示する', () => device(async (page) => {
+    await setup(page);
+    await restore(page, [
+      { issuer: 'Example Corporation Production Console', name: 'very.long.account.name@subdomain.example.co.jp', secret: SECRET },
+      { issuer: 'x'.repeat(80), name: 'とても長いアカウント名'.repeat(6), secret: SECRET, digits: 8 },
+      { issuer: 'GitHub', name: 'taro', secret: SECRET },
+    ]);
+    await count(page, 3);
+    for (const width of [320, 390, 1024]) {
+      await page.setViewportSize({ width, height: 800 });
+      const result = await page.evaluate(() => [...document.querySelectorAll('.copy')].map((copy) => {
+        const box = copy.getBoundingClientRect();
+        const [issuer, name] = [...copy.querySelectorAll('.who > *')].map((e) => {
+          const range = document.createRange();
+          range.selectNodeContents(e);
+          return range.getBoundingClientRect();
+        });
+        return {
+          stacked: name.top >= issuer.bottom - 1,
+          visible: [issuer, name].every((r) => r.left >= box.left && r.right <= box.right + 1 && r.top >= box.top && r.bottom <= box.bottom),
+        };
+      }));
+      assert.deepEqual(result, Array(3).fill({ stacked: true, visible: true }), `${width}px`);
+    }
+  }));
+
   test('保存データとロック後の画面に秘密が残らない', () => device(async (page) => {
     await setup(page);
     await add(page, 'MyBank', 'alice');
