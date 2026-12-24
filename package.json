@@ -8,7 +8,7 @@
   "scripts": {
     "start": "python3 -m http.server 8080 --bind 127.0.0.1",
     "test": "node --test test/*.test.js",
-    "test:unit": "node --test test/lib.test.js test/files.test.js"
+    "test:unit": "node --test test/lib.test.js test/import.test.js test/files.test.js"
   },
   "devDependencies": {
     "jsqr": "1.4.0",

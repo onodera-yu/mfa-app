@@ -108,11 +108,13 @@
     <button id="export">バックアップを保存</button>
   </section>
   <form id="import-form">
-    <h3>復元</h3>
-    <label>バックアップファイル <input name="file" type="file" accept=".json,application/json" required></label>
-    <label>保存時のパスワード <input name="password" type="password" autocomplete="off" required></label>
+    <h3>復元・他のアプリからの取り込み</h3>
+    <p class="note">このアプリ、WinAuth、Chrome 拡張機能 Authenticator のバックアップを読み込み、今の登録に追加します。</p>
+    <label>バックアップファイル <input name="file" type="file" accept=".json,.txt,.zip,application/json,text/plain,application/zip" required></label>
+    <label>保存時のパスワード（暗号化していなければ空欄） <input name="password" type="password" autocomplete="off"></label>
     <p class="error" role="alert"></p>
-    <button>復元する</button>
+    <p class="result" id="import-result" role="status"></p>
+    <button>読み込む</button>
   </form>
   <form id="password-form">
     <h3>マスターパスワードの変更</h3>

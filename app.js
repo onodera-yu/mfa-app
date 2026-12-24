@@ -1,5 +1,6 @@
 import { normalizeAccount, parseOtpauth, generateCode, counterAt } from './lib/otp.js';
 import { createLock, seal, unseal } from './lib/vault.js';
+import { readBackup, MAX_FILE } from './lib/import.js';
 
 const STORAGE_KEY = 'mfa-vault';
 const SORT_KEY = 'mfa-sort'; // 並べ替えの種類だけを保存する（秘密は含まない）
@@ -104,6 +105,7 @@ function lock() {
   for (const dialog of document.querySelectorAll('dialog')) {
     dialog.close();
     for (const form of dialog.querySelectorAll('form')) form.reset();
+    for (const message of dialog.querySelectorAll('.error, .result')) message.textContent = '';
   }
   stopCamera();
   showGate();
@@ -424,6 +426,7 @@ $('open-settings').addEventListener('click', () => {
     form.reset();
     form.querySelector('.error').textContent = '';
   }
+  $('import-result').textContent = '';
   $('settings-dialog').showModal();
 });
 
@@ -436,16 +439,31 @@ $('export').addEventListener('click', () => {
 });
 
 onSubmit($('import-form'), async (fields) => {
-  const { accounts } = await unseal(fields.password.value, await fields.file.files[0].text());
+  $('import-result').textContent = '';
+  const [file] = fields.file.files;
+  if (file.size > MAX_FILE) throw new Error('ファイルが大きすぎます');
+  const { accounts, skipped, encrypted } = await readBackup(new Uint8Array(await file.arrayBuffer()), fields.password.value);
   if (!session) return;
   const merged = [...session.accounts];
-  for (const account of accounts.map(normalizeAccount)) {
+  for (const account of accounts) {
     if (!merged.some((a) => sameAccount(a, account))) merged.push(account);
   }
   const added = merged.length - session.accounts.length;
-  await save(merged);
-  $('settings-dialog').close();
-  toast(added ? `${added}件を復元しました` : '新しく追加されるアカウントはありませんでした');
+  if (added) await save(merged);
+  const summary = added ? `${added}件を追加しました` : '新しく追加されるアカウントはありませんでした';
+  const notes = [];
+  if (skipped.length) {
+    notes.push(`次の${skipped.length}件は取り込めませんでした。`, ...skipped.map((s) => `・${s.label}: ${s.reason}`));
+  }
+  if (!encrypted) notes.push('読み込んだファイルは暗号化されていません。確認が済んだら削除してください。');
+  $('import-form').reset();
+  if (!notes.length) {
+    $('settings-dialog').close();
+    toast(summary);
+    return;
+  }
+  // 読み落とすと困る内容なので、閉じるまで表示する
+  $('import-result').textContent = [summary, ...notes].join('\n');
 });
 
 onSubmit($('password-form'), async (fields) => {

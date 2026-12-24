@@ -20,7 +20,7 @@ test('オフライン用の一覧に配信ファイルの漏れがない', () =>
 });
 
 test('危険な DOM 操作や外部 URL への通信を含まない', () => {
-  for (const file of ['app.js', 'lib/otp.js', 'lib/vault.js', 'sw.js']) {
+  for (const file of ['app.js', 'sw.js', ...readdirSync(new URL('lib/', root)).map((f) => `lib/${f}`)]) {
     assert.doesNotMatch(read(file), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|Math\.random|XMLHttpRequest|sendBeacon/, file);
   }
   assert.doesNotMatch(read('index.html'), /(src|href)="(https?:)?\/\/|unsafe-inline|unsafe-eval| on\w+=/);
