@@ -144,6 +144,58 @@ describe('画面操作', { concurrency: 4, timeout: 90_000 }, () => {
     await page.getByText('登録済み').waitFor();
   }));
 
+  test('画面の共有から登録でき、共有を止めると読み取りも終わる', () => device(async (page) => {
+    // 共有する画面の選択はブラウザの外側の UI なので、画面の映像だけを差し替える
+    await page.evaluate(async (bytes) => {
+      const qr = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        if (window.shareMode === 'deny') throw new DOMException('', 'NotAllowedError');
+        const canvas = Object.assign(document.createElement('canvas'), { width: 2560, height: 1440 });
+        const context = canvas.getContext('2d');
+        const draw = () => {
+          context.fillStyle = '#fff';
+          context.fillRect(0, 0, 2560, 1440);
+          if (window.shareMode === 'qr') context.drawImage(qr, 1900, 300, 160, 160);
+        };
+        draw();
+        setInterval(draw, 100);
+        return (window.shared = canvas.captureStream(10));
+      };
+    }, [...qrPng.buffer]);
+    const mode = (value) => page.evaluate((v) => { window.shareMode = v; }, value);
+    const ended = () => page.waitForFunction(() => window.shared.getTracks().every((t) => t.readyState === 'ended')
+      && document.querySelector('#video').srcObject === null);
+    await setup(page);
+    await page.click('#open-add');
+    await mode('deny');
+    await page.click('#scan-screen');
+    await page.getByText('画面の共有がキャンセルされた').waitFor();
+    await mode('blank');
+    await page.click('#scan-screen');
+    await page.waitForSelector('#video:not([hidden])');
+    await page.click('#scan-screen');
+    await ended();
+    await page.click('#scan-screen');
+    await page.waitForSelector('#video:not([hidden])');
+    // ブラウザ側の「共有を停止」に相当
+    await page.evaluate(() => { const [t] = window.shared.getTracks(); t.stop(); t.dispatchEvent(new Event('ended')); });
+    await ended();
+    await page.getByRole('button', { name: '画面から読み取る' }).waitFor();
+    await mode('qr');
+    await page.click('#scan-screen');
+    await count(page, 1);
+    await ended();
+  }));
+
+  test('画面の共有に対応しないブラウザではボタンを出さない', () => device(async (page, { context, open }) => {
+    await context.addInitScript(() => { delete MediaDevices.prototype.getDisplayMedia; });
+    const other = await open();
+    await setup(other);
+    await other.click('#open-add');
+    assert.equal(await other.locator('#scan').isVisible(), true);
+    assert.equal(await other.locator('#scan-screen').isVisible(), false);
+  }));
+
   test('正しいコードを表示・コピーし、編集・検索・削除できる', () => device(async (page) => {
     await setup(page);
     await add(page, 'GitHub', 'taro', 'bad1');

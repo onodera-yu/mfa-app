@@ -107,7 +107,7 @@ function lock() {
     for (const form of dialog.querySelectorAll('form')) form.reset();
     for (const message of dialog.querySelectorAll('.error, .result')) message.textContent = '';
   }
-  stopCamera();
+  stopScan();
   showGate();
 }
 
@@ -319,54 +319,94 @@ function readQr(jsQR, source, width, height, maxSize) {
   return jsQR(data, canvas.width, canvas.height)?.data;
 }
 
-let camera = null; // { stream } 起動中のみ存在
-function stopCamera() {
-  camera?.stream?.getTracks().forEach((track) => track.stop());
-  camera = null;
+// 映像の取り込み元。ボタンの id と対応する
+const SOURCES = {
+  scan: {
+    label: 'カメラで読み取る', stopLabel: 'カメラを止める', maxSize: 800,
+    denied: 'カメラの使用が許可されていません', missing: 'カメラが見つかりません',
+    open: () => navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }),
+  },
+  'scan-screen': {
+    label: '画面から読み取る', stopLabel: '画面の共有を止める', maxSize: 2560, // 画面内の小さな QR も読めるよう大きめにする
+    denied: '画面の共有がキャンセルされたか、許可されていません', missing: '共有できる画面が見つかりません',
+    open: () => {
+      const options = { video: true, audio: false };
+      // 共有したタブやウィンドウに切り替わらず、この画面に留まる（対応ブラウザのみ）
+      if (globalThis.CaptureController?.prototype.setFocusBehavior) {
+        options.controller = new CaptureController();
+        options.controller.setFocusBehavior('no-focus-change');
+      }
+      return navigator.mediaDevices.getDisplayMedia(options);
+    },
+  },
+};
+
+let scanning = null; // { id, stream } 読み取り中のみ存在
+const stopTracks = (stream) => stream?.getTracks().forEach((track) => track.stop());
+function stopScan() {
+  stopTracks(scanning?.stream);
+  scanning = null;
   $('video').srcObject = null;
   $('video').hidden = true;
-  $('scan').textContent = 'カメラで読み取る';
+  for (const [id, { label }] of Object.entries(SOURCES)) $(id).textContent = label;
   canvas.width = canvas.height = 0;
 }
 
-async function startCamera() {
-  const current = camera = { stream: null };
+async function startScan(id) {
+  const source = SOURCES[id];
+  const current = scanning = { id, stream: null };
   addError.textContent = '';
-  $('scan').textContent = 'カメラを止める';
+  $(id).textContent = source.stopLabel;
   try {
     if (!navigator.mediaDevices) throw new Error('このブラウザではカメラを使えません');
     const [jsQR, stream] = await Promise.all([
       loadQr(),
-      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then((s) => (current.stream = s)),
+      source.open().then((s) => {
+        current.stream = s;
+        if (scanning !== current) stopTracks(s); // 許可を待つ間に中止された
+        return s;
+      }),
     ]);
-    if (camera !== current) return stream.getTracks().forEach((track) => track.stop());
+    if (scanning !== current) return;
+    // ブラウザ側の「共有を停止」などで映像が終わったとき
+    stream.getVideoTracks()[0].addEventListener('ended', () => { if (scanning === current) stopScan(); });
     const video = $('video');
+    video.classList.toggle('screen', id === 'scan-screen');
     video.srcObject = stream;
     video.hidden = false;
     await video.play();
-    while (camera === current) {
-      touch(); // 読み取り中は無操作とみなさない
-      const text = video.videoWidth && readQr(jsQR, video, video.videoWidth, video.videoHeight, 800);
+    while (scanning === current) {
+      // カメラの読み取り中は無操作とみなさない。画面の共有は、止め忘れても自動ロックで終わるようにする
+      if (id === 'scan') touch();
+      const text = video.videoWidth && readQr(jsQR, video, video.videoWidth, video.videoHeight, source.maxSize);
       if (text) {
-        stopCamera();
+        stopScan();
         await addAccount(parseOtpauth(text));
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
   } catch (e) {
-    current.stream?.getTracks().forEach((track) => track.stop());
-    if (camera && camera !== current) return;
-    const cancelled = !camera && e.name === 'AbortError';
-    stopCamera();
+    stopTracks(current.stream);
+    if (scanning && scanning !== current) return;
+    const cancelled = !scanning && e.name === 'AbortError';
+    stopScan();
     if (cancelled) return;
-    addError.textContent = e.name === 'NotAllowedError' ? 'カメラの使用が許可されていません'
-      : e.name === 'NotFoundError' ? 'カメラが見つかりません' : e.message;
+    addError.textContent = e.name === 'NotAllowedError' ? source.denied
+      : e.name === 'NotFoundError' ? source.missing : e.message;
   }
 }
-$('scan').addEventListener('click', () => (camera ? stopCamera() : startCamera()));
+for (const id of Object.keys(SOURCES)) {
+  $(id).addEventListener('click', () => {
+    const active = scanning?.id;
+    stopScan();
+    if (active !== id) startScan(id);
+  });
+}
+// スマホなど、画面の共有に対応しないブラウザではボタンを出さない
+$('scan-screen').hidden = !navigator.mediaDevices?.getDisplayMedia;
 $('add-dialog').addEventListener('close', () => {
-  stopCamera();
+  stopScan();
   $('add-form').reset();
 });
 
@@ -374,7 +414,7 @@ $('pick-image').addEventListener('click', () => $('image-file').click());
 $('image-file').addEventListener('change', async (event) => {
   const [file] = event.target.files;
   if (!file) return;
-  stopCamera();
+  stopScan();
   addError.textContent = '';
   const url = URL.createObjectURL(file);
   try {
