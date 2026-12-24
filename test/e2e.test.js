@@ -10,6 +10,7 @@ import { chromium } from 'playwright';
 import QRCode from 'qrcode';
 import { createLock, seal } from '../lib/vault.js';
 import { generateCode, counterAt } from '../lib/otp.js';
+import { WINAUTH_ZIP, AUTHENTICATOR } from './fixtures.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
@@ -286,6 +287,39 @@ describe('画面操作', { concurrency: 4, timeout: 90_000 }, () => {
     await locked(page);
     await other.evaluate(() => { const now = Date.now; Date.now = () => now() + 301_000; });
     await locked(other);
+  }));
+
+  test('WinAuth と Authenticator のバックアップを取り込める', () => device(async (page) => {
+    const load = async (name, buffer, password) => {
+      await page.setInputFiles('#import-form [name=file]', { name, mimeType: 'application/octet-stream', buffer });
+      await page.fill('#import-form [name=password]', password);
+      await page.click('#import-form button');
+    };
+    await setup(page);
+    await page.click('#open-settings');
+    const zip = Buffer.from(WINAUTH_ZIP.base64, 'base64');
+    await load('winauth.zip', zip, '');
+    await page.getByText('暗号化されています').waitFor();
+    await load('winauth.zip', zip, 'wrong');
+    await page.locator('#import-form .error', { hasText: 'パスワードが違います' }).waitFor();
+    await load('winauth.zip', zip, WINAUTH_ZIP.password);
+    // 取り込めなかったものは、閉じるまで表示する
+    await page.locator('#import-result', { hasText: 'Steam:alice' }).waitFor();
+    await count(page, 2);
+    await load('authenticator.txt', Buffer.from(`otpauth://totp/Plain:taro?secret=${SECRET}&issuer=Plain`), '');
+    await page.locator('#import-result', { hasText: '削除してください' }).waitFor();
+    await count(page, 3);
+    await load('authenticator.json', Buffer.from(JSON.stringify(AUTHENTICATOR.v3)), AUTHENTICATOR.password);
+    await page.locator('#settings-dialog').waitFor({ state: 'hidden' });
+    await count(page, 5);
+    // ロックすると、取り込み結果に出たアカウント名も消える
+    await page.click('#open-settings');
+    await load('winauth.zip', zip, WINAUTH_ZIP.password);
+    await page.locator('#import-result', { hasText: 'Steam:alice' }).waitFor();
+    await count(page, 5);
+    await page.evaluate(() => document.querySelector('#lock').click());
+    await locked(page);
+    assert.ok(!(await page.evaluate(() => document.body.innerHTML)).includes('alice'));
   }));
 
   test('攻撃: バックアップ内の HTML やスクリプトは文字として扱う', () => device(async (page) => {

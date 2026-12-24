@@ -43,7 +43,8 @@ label { display: block; font-size: .875rem; color: var(--muted); }
 label input, label select { font-size: 1rem; color: var(--text); margin-top: .2rem; }
 form, section { display: grid; gap: .8rem; }
 .error { color: var(--danger); font-size: .875rem; }
-.error:empty { display: none; }
+.error:empty, .result:empty { display: none; }
+.error, .result { white-space: pre-line; overflow-wrap: anywhere; }
 .row { display: flex; flex-wrap: wrap; gap: .6rem; }
 .row > * { flex: 1; min-width: 0; }
 .row > button { flex: 1 0 auto; padding-inline: .6rem; }
@@ -97,7 +98,7 @@ dialog {
   border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); color: var(--text);
 }
 dialog::backdrop { background: rgb(0 0 0 / .5); }
-dialog section p { font-size: .875rem; color: var(--muted); }
+dialog section p, .note { font-size: .875rem; color: var(--muted); }
 dialog section + form, dialog form + form { border-top: 1px solid var(--line); margin-top: 1.25rem; padding-top: 1.25rem; }
 dialog > .row.end { margin-top: 1.25rem; }
 .divider { color: var(--muted); font-size: .875rem; margin-top: 1rem; }
