@@ -172,10 +172,70 @@ describe('画面操作', { concurrency: 4, timeout: 90_000 }, () => {
     await count(page, 1);
   }));
 
+  test('並べ替えと絞り込みができ、並べ替えだけが次回も残る', () => device(async (page) => {
+    const names = () => page.locator('.who').allTextContents();
+    await setup(page);
+    await add(page, 'GitHub', 'zoe');
+    await count(page, 1);
+    assert.equal(await page.locator('#controls').isVisible(), false);
+    await page.click('#lock');
+    await unlock(page);
+    await count(page, 1);
+    await restore(page, [['aws', 'user10'], ['GitHub', 'bob'], ['', 'carol'], ['AWS', 'user2']]
+      .map(([issuer, name]) => ({ issuer, name, secret: SECRET })));
+    await count(page, 5);
+    const added = ['GitHubzoe', 'awsuser10', 'GitHubbob', 'carol', 'AWSuser2'];
+    assert.deepEqual(await names(), added);
+    await page.selectOption('#sort', 'newest');
+    assert.deepEqual(await names(), added.toReversed());
+    await page.selectOption('#sort', 'name');
+    assert.deepEqual(await names(), ['GitHubbob', 'carol', 'AWSuser2', 'awsuser10', 'GitHubzoe']);
+    await page.selectOption('#sort', 'issuer');
+    assert.deepEqual(await names(), ['AWSuser2', 'awsuser10', 'carol', 'GitHubbob', 'GitHubzoe']);
+    await page.selectOption('#filter', '（サービス名なし）');
+    assert.deepEqual(await names(), ['carol']);
+    await page.selectOption('#filter', 'GitHub');
+    assert.deepEqual(await names(), ['GitHubbob', 'GitHubzoe']);
+    await page.fill('#search', 'zoe');
+    assert.deepEqual(await names(), ['GitHubzoe']);
+    await page.fill('#search', '');
+    // 絞り込み中のサービスが改名でなくなったら、すべての表示に戻る
+    for (const name of ['bob', 'zoe']) {
+      await page.locator('#list li', { hasText: name }).locator('.edit').click();
+      await page.fill('#edit-form [name=issuer]', 'GitLab');
+      await page.click('#edit-form .primary');
+      await page.locator('#edit-dialog').waitFor({ state: 'hidden' });
+    }
+    await count(page, 5);
+    assert.equal(await page.inputValue('#filter'), '');
+    await page.selectOption('#filter', 'GitLab');
+    await page.reload();
+    await unlock(page);
+    await count(page, 5);
+    assert.equal(await page.inputValue('#sort'), 'issuer');
+    assert.equal(await page.inputValue('#filter'), '');
+  }));
+
+  test('画面の幅に応じて列数が変わり、横にはみ出さない', () => device(async (page) => {
+    await setup(page);
+    await restore(page, Array.from({ length: 8 }, (_, i) => (
+      { issuer: `Service${i}${'x'.repeat(100)}`, name: 'taro', secret: SECRET, digits: 8 })));
+    await count(page, 8);
+    for (const [width, columns] of [[320, 1], [390, 1], [768, 2], [1024, 3], [1440, 4]]) {
+      await page.setViewportSize({ width, height: 800 });
+      const result = await page.evaluate(() => ({
+        columns: new Set([...document.querySelectorAll('#list li')].map((li) => li.offsetLeft)).size,
+        overflow: document.documentElement.scrollWidth > innerWidth,
+      }));
+      assert.deepEqual(result, { columns, overflow: false }, `${width}px`);
+    }
+  }));
+
   test('保存データとロック後の画面に秘密が残らない', () => device(async (page) => {
     await setup(page);
     await add(page, 'MyBank', 'alice');
-    await count(page, 1);
+    await add(page, 'GitHub', 'taro'); // 絞り込みの選択肢を出しておく
+    await count(page, 2);
     const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + document.cookie);
     for (const word of [SECRET, 'MyBank', 'alice', PASSWORD]) assert.ok(!stored.includes(word), word);
     await page.click('#open-add');

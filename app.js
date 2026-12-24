@@ -2,6 +2,7 @@ import { normalizeAccount, parseOtpauth, generateCode, counterAt } from './lib/o
 import { createLock, seal, unseal } from './lib/vault.js';
 
 const STORAGE_KEY = 'mfa-vault';
+const SORT_KEY = 'mfa-sort'; // 並べ替えの種類だけを保存する（秘密は含まない）
 const HIDDEN_LOCK_MS = 60_000;
 const IDLE_LOCK_MS = 5 * 60_000;
 const MIN_PASSWORD = 12;
@@ -98,6 +99,7 @@ function lock() {
   rows = [];
   $('list').replaceChildren();
   $('search').value = '';
+  $('filter').replaceChildren(); // 選択肢にサービス名が残らないようにする
   $('toast').textContent = '';
   for (const dialog of document.querySelectorAll('dialog')) {
     dialog.close();
@@ -163,10 +165,37 @@ addEventListener('storage', (event) => {
 $('lock').addEventListener('click', lock);
 
 // ---- 一覧 ----
+const { compare } = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
+const byIssuer = (a, b) => compare(a.issuer || a.name, b.issuer || b.name) || compare(a.name, b.name);
+const byName = (a, b) => compare(a.name || a.issuer, b.name || b.issuer) || compare(a.issuer, b.issuer);
+// 表示順だけを変え、保存データの並び（登録順）は変えない
+const SORTS = {
+  added: (list) => list,
+  newest: (list) => [...list].reverse(),
+  issuer: (list) => [...list].sort(byIssuer),
+  name: (list) => [...list].sort(byName),
+};
+
+// サービスの選択肢を登録内容に合わせる。値は「すべて」の空文字と区別するため = を付ける
+function updateFilter(accounts) {
+  const filter = $('filter');
+  const selected = filter.value;
+  const issuers = [...new Set(accounts.map((a) => a.issuer))].sort((a, b) => !a - !b || compare(a, b));
+  const options = issuers.map((issuer) => new Option(issuer || '（サービス名なし）', `=${issuer}`));
+  filter.replaceChildren(new Option('全サービス', ''), ...options);
+  filter.hidden = issuers.length < 2;
+  // 選んでいたサービスがなくなったら「すべて」に戻す
+  filter.value = !filter.hidden && options.some((o) => o.value === selected) ? selected : '';
+  return filter.value;
+}
+
 function render() {
   const query = $('search').value.trim().toLowerCase();
   const { accounts } = session;
-  const shown = accounts.filter((a) => `${a.issuer} ${a.name}`.toLowerCase().includes(query));
+  const service = updateFilter(accounts);
+  const shown = SORTS[$('sort').value](accounts.filter((a) => (
+    (!service || service === `=${a.issuer}`) && `${a.issuer} ${a.name}`.toLowerCase().includes(query)
+  )));
   rows = shown.map((account) => {
     const item = el('li', '');
     const copy = el('button', 'copy');
@@ -187,7 +216,7 @@ function render() {
     return row;
   });
   $('list').replaceChildren(...rows.map((row) => row.item));
-  $('search').hidden = accounts.length < 2 && !query;
+  $('controls').hidden = accounts.length < 2 && !query;
   $('empty').textContent = shown.length ? ''
     : accounts.length ? '一致するアカウントはありません。'
     : 'まだ登録がありません。「追加」から、各サービスの2段階認証の設定画面に出る QR コードを読み取ってください。';
@@ -227,6 +256,17 @@ function tick() {
 }
 setInterval(tick, 250);
 $('search').addEventListener('input', render);
+$('filter').addEventListener('change', render);
+$('sort').addEventListener('change', () => {
+  try {
+    localStorage.setItem(SORT_KEY, $('sort').value);
+  } catch {
+    // 保存できなくても、今回の並べ替えには影響しない
+  }
+  render();
+});
+const savedSort = localStorage.getItem(SORT_KEY);
+if (Object.hasOwn(SORTS, savedSort)) $('sort').value = savedSort;
 
 // ---- 追加 ----
 const addError = $('add-form').querySelector('.error');

@@ -16,8 +16,9 @@ body {
   font: 16px/1.6 system-ui, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif;
 }
 main {
-  max-width: 34rem; margin: 0 auto;
-  padding: max(1rem, env(safe-area-inset-top)) 1rem calc(4rem + env(safe-area-inset-bottom));
+  max-width: 80rem; margin: 0 auto;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    calc(4rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
 }
 h1 { font-size: 1.25rem; margin: 0; }
 h2 { font-size: 1.15rem; margin: 0 0 1rem; }
@@ -58,14 +59,21 @@ form, section { display: grid; gap: .8rem; }
 
 header { display: flex; align-items: center; gap: .5rem; margin-bottom: 1rem; }
 header h1 { flex: 1; }
-#search { background: var(--surface); margin-bottom: 1rem; }
+.controls { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: 1rem; }
+.controls > * { background: var(--surface); width: auto; min-width: 0; }
+.controls input { flex: 1 1 18rem; }
+.controls select { flex: 1 1 8rem; text-overflow: ellipsis; }
+@media (min-width: 44rem) { .controls select { flex: 0 1 13rem; } }
+/* 画面幅に入るだけ横に並べる。スマホの縦向きでは1列 */
 #list {
-  list-style: none; margin: 0; padding: 0; background: var(--surface);
-  border: 1px solid var(--line); border-radius: .9rem; overflow: hidden;
+  list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: .6rem;
 }
 #list:empty { display: none; }
-#list li { position: relative; display: flex; align-items: stretch; }
-#list li + li { border-top: 1px solid var(--line); }
+#list li {
+  position: relative; display: flex; align-items: stretch; min-width: 0; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--line); border-radius: .9rem;
+}
 #list button { border: 0; border-radius: 0; background: none; }
 #list button:focus-visible { outline-offset: -3px; }
 .copy { flex: 1; min-width: 0; text-align: left; padding: .8rem 0 1rem 1rem; }
