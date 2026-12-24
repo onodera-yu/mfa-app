@@ -41,7 +41,16 @@
     <button id="lock">ロック</button>
     <button class="primary" id="open-add">追加</button>
   </header>
-  <input id="search" type="search" placeholder="サービス名・アカウント名で検索" aria-label="検索" autocomplete="off">
+  <div id="controls" class="controls">
+    <input id="search" type="search" placeholder="サービス名・アカウント名で検索" aria-label="検索" autocomplete="off">
+    <select id="filter" aria-label="サービスで絞り込み" autocomplete="off"></select>
+    <select id="sort" aria-label="並べ替え" autocomplete="off">
+      <option value="added">登録が古い順</option>
+      <option value="newest">登録が新しい順</option>
+      <option value="issuer">サービス名順</option>
+      <option value="name">アカウント名順</option>
+    </select>
+  </div>
   <ul id="list"></ul>
   <p id="empty" class="empty"></p>
 </main>
