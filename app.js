@@ -1,0 +1,454 @@
+import { normalizeAccount, parseOtpauth, generateCode, counterAt } from './lib/otp.js';
+import { createLock, seal, unseal } from './lib/vault.js';
+
+const STORAGE_KEY = 'mfa-vault';
+const HIDDEN_LOCK_MS = 60_000;
+const IDLE_LOCK_MS = 5 * 60_000;
+const MIN_PASSWORD = 12;
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
+
+let session = null; // { lock, accounts } ロック解除中のみ存在
+let rows = [];
+let editing = null;
+
+// ---- 共通 ----
+let toastTimer;
+function toast(message) {
+  const box = $('toast');
+  box.textContent = message;
+  if (box.showPopover) {
+    box.popover = 'manual';
+    if (box.matches(':popover-open')) box.hidePopover();
+    box.showPopover();
+  }
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    box.textContent = '';
+    if (box.matches?.('[popover]')) box.hidePopover();
+  }, 2500);
+}
+
+// 送信中の二重実行を防ぎ、例外をフォーム内のエラー欄に出す
+function onSubmit(form, handler) {
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = form.querySelector('button:not([type=button])');
+    const error = form.querySelector('.error');
+    if (button.disabled) return;
+    button.disabled = true;
+    error.textContent = '';
+    try {
+      await handler(form.elements);
+    } catch (e) {
+      error.textContent = e.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function checkNewPassword(password, confirm) {
+  if (password.length < MIN_PASSWORD) throw new Error(`パスワードは${MIN_PASSWORD}文字以上にしてください`);
+  if (new Set(password).size < 5) throw new Error('同じ文字の繰り返しが多く、推測されやすいパスワードです');
+  if (password !== confirm) throw new Error('確認用のパスワードが一致しません');
+}
+
+// 保存に成功してから画面側の状態を差し替える
+async function save(accounts, lock = session?.lock) {
+  const current = session;
+  if (!current) throw new Error('ロックされています');
+  const text = await seal(lock, accounts);
+  if (session !== current) throw new Error('ロックされたため保存を中止しました');
+  try {
+    localStorage.setItem(STORAGE_KEY, text);
+  } catch {
+    throw new Error('端末に保存できませんでした。空き容量やブラウザの設定を確認してください');
+  }
+  current.lock = lock;
+  current.accounts = accounts;
+  render();
+}
+
+const sameAccount = (a, b) => a.secret === b.secret && a.issuer === b.issuer && a.name === b.name;
+
+// ---- ロック画面 ----
+function showGate() {
+  const isNew = localStorage.getItem(STORAGE_KEY) === null;
+  $('gate-title').textContent = isNew ? 'はじめに' : 'ロック中';
+  $('gate-note').textContent = isNew
+    ? `秘密鍵を暗号化するパスワードを決めてください（${MIN_PASSWORD}文字以上）。忘れると復元できません。`
+    : 'マスターパスワードを入力してください。';
+  $('gate-submit').textContent = isNew ? 'はじめる' : 'ロック解除';
+  $('gate-confirm-row').hidden = !isNew;
+  $('gate-confirm').required = isNew;
+  $('gate-password').autocomplete = isNew ? 'new-password' : 'current-password';
+  $('reset').hidden = isNew;
+  $('gate-form').reset();
+  $('gate-error').textContent = '';
+  $('home').hidden = true;
+  $('gate').hidden = false;
+  $('gate-password').focus();
+}
+
+function lock() {
+  session = null;
+  editing = null;
+  rows = [];
+  $('list').replaceChildren();
+  $('search').value = '';
+  $('toast').textContent = '';
+  for (const dialog of document.querySelectorAll('dialog')) {
+    dialog.close();
+    for (const form of dialog.querySelectorAll('form')) form.reset();
+  }
+  stopCamera();
+  showGate();
+}
+
+onSubmit($('gate-form'), async () => {
+  const password = $('gate-password').value;
+  const stored = localStorage.getItem(STORAGE_KEY);
+  if (stored === null) {
+    checkNewPassword(password, $('gate-confirm').value);
+    const newLock = await createLock(password);
+    const text = await seal(newLock, []);
+    // 別タブが先に作成していたら上書きしない
+    if (localStorage.getItem(STORAGE_KEY) !== null) return showGate();
+    localStorage.setItem(STORAGE_KEY, text);
+    session = { lock: newLock, accounts: [] };
+    navigator.storage?.persist?.();
+  } else {
+    const opened = await unseal(password, stored);
+    if (localStorage.getItem(STORAGE_KEY) !== stored) return showGate();
+    session = opened;
+  }
+  $('gate-form').reset();
+  $('gate').hidden = true;
+  $('home').hidden = false;
+  touch();
+  render();
+});
+
+$('reset').addEventListener('click', () => {
+  if (!confirm('パスワードは復元できません。この端末の登録をすべて削除して最初からやり直しますか？')) return;
+  localStorage.removeItem(STORAGE_KEY);
+  showGate();
+});
+
+// ---- 自動ロック ----
+let idleSince = Date.now();
+let hiddenSince = null;
+const touch = () => { idleSince = Date.now(); };
+for (const type of ['pointerdown', 'keydown', 'input']) addEventListener(type, touch, { passive: true });
+
+function lockIfStale() {
+  if (!session) return;
+  const now = Date.now();
+  if (now - idleSince > IDLE_LOCK_MS || (hiddenSince && now - hiddenSince > HIDDEN_LOCK_MS)) lock();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    hiddenSince = Date.now();
+  } else {
+    lockIfStale();
+    hiddenSince = null;
+  }
+});
+// 別タブで変更されたら、古い内容で上書きしないようロックして読み直す
+addEventListener('storage', (event) => {
+  if (event.key === STORAGE_KEY || event.key === null) lock();
+});
+$('lock').addEventListener('click', lock);
+
+// ---- 一覧 ----
+function render() {
+  const query = $('search').value.trim().toLowerCase();
+  const { accounts } = session;
+  const shown = accounts.filter((a) => `${a.issuer} ${a.name}`.toLowerCase().includes(query));
+  rows = shown.map((account) => {
+    const item = el('li', '');
+    const copy = el('button', 'copy');
+    const who = el('span', 'who');
+    if (account.issuer) who.append(el('b', '', account.issuer));
+    who.append(account.name);
+    const code = el('span', 'code');
+    copy.append(who, code);
+    const left = el('span', 'left');
+    left.setAttribute('aria-hidden', 'true');
+    const edit = el('button', 'edit', '編集');
+    edit.setAttribute('aria-label', `${account.issuer || account.name} を編集`);
+    const bar = el('span', 'bar');
+    item.append(copy, left, edit, bar);
+    const row = { account, item, code, left, bar, counter: null, value: '' };
+    copy.addEventListener('click', () => copyCode(row));
+    edit.addEventListener('click', () => openEdit(account));
+    return row;
+  });
+  $('list').replaceChildren(...rows.map((row) => row.item));
+  $('search').hidden = accounts.length < 2 && !query;
+  $('empty').textContent = shown.length ? ''
+    : accounts.length ? '一致するアカウントはありません。'
+    : 'まだ登録がありません。「追加」から、各サービスの2段階認証の設定画面に出る QR コードを読み取ってください。';
+  tick();
+}
+
+async function copyCode(row) {
+  if (!row.value) return;
+  try {
+    await navigator.clipboard.writeText(row.value);
+    toast('コードをコピーしました');
+  } catch {
+    toast('コピーできませんでした');
+  }
+}
+
+function tick() {
+  lockIfStale();
+  const now = Date.now();
+  for (const row of rows) {
+    const { period } = row.account;
+    const counter = counterAt(period, now);
+    const remaining = period - (now / 1000) % period;
+    row.left.textContent = Math.ceil(remaining);
+    row.bar.style.transform = `scaleX(${remaining / period})`;
+    row.item.classList.toggle('soon', remaining <= 5);
+    if (row.counter === counter) continue;
+    row.counter = counter;
+    row.value = '';
+    generateCode(row.account, counter).then((value) => {
+      if (row.counter !== counter) return;
+      row.value = value;
+      const half = Math.ceil(value.length / 2);
+      row.code.replaceChildren(el('span', '', value.slice(0, half)), el('span', '', value.slice(half)));
+    });
+  }
+}
+setInterval(tick, 250);
+$('search').addEventListener('input', render);
+
+// ---- 追加 ----
+const addError = $('add-form').querySelector('.error');
+
+async function addAccount(account) {
+  if (!session) return;
+  if (session.accounts.some((a) => sameAccount(a, account))) throw new Error('このアカウントは登録済みです');
+  await save([...session.accounts, account]);
+  $('add-dialog').close();
+  toast(`${account.issuer || account.name} を追加しました`);
+}
+
+$('open-add').addEventListener('click', () => {
+  $('add-form').reset();
+  addError.textContent = '';
+  $('add-dialog').showModal();
+});
+onSubmit($('add-form'), (fields) => {
+  const secret = fields.secret.value;
+  // 秘密鍵の欄に otpauth:// の URI を貼り付けた場合も受け付ける
+  if (/^\s*otpauth/i.test(secret)) return addAccount(parseOtpauth(secret));
+  return addAccount(normalizeAccount({
+    issuer: fields.issuer.value, name: fields.name.value, secret,
+    algorithm: fields.algorithm.value, digits: fields.digits.value, period: fields.period.value,
+  }));
+});
+
+// ---- QR 読み取り（ライブラリは初回利用時だけ読み込む） ----
+async function loadQr() {
+  try {
+    await import('./vendor/jsQR.js');
+  } catch {
+    throw new Error('QR 読み取り機能を読み込めませんでした');
+  }
+  return globalThis.jsQR;
+}
+
+const canvas = document.createElement('canvas');
+function readQr(jsQR, source, width, height, maxSize) {
+  const scale = Math.min(1, maxSize / Math.max(width, height));
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  context.fillStyle = '#fff'; // 透過 PNG 対策
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+  return jsQR(data, canvas.width, canvas.height)?.data;
+}
+
+let camera = null; // { stream } 起動中のみ存在
+function stopCamera() {
+  camera?.stream?.getTracks().forEach((track) => track.stop());
+  camera = null;
+  $('video').srcObject = null;
+  $('video').hidden = true;
+  $('scan').textContent = 'カメラで読み取る';
+  canvas.width = canvas.height = 0;
+}
+
+async function startCamera() {
+  const current = camera = { stream: null };
+  addError.textContent = '';
+  $('scan').textContent = 'カメラを止める';
+  try {
+    if (!navigator.mediaDevices) throw new Error('このブラウザではカメラを使えません');
+    const [jsQR, stream] = await Promise.all([
+      loadQr(),
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then((s) => (current.stream = s)),
+    ]);
+    if (camera !== current) return stream.getTracks().forEach((track) => track.stop());
+    const video = $('video');
+    video.srcObject = stream;
+    video.hidden = false;
+    await video.play();
+    while (camera === current) {
+      touch(); // 読み取り中は無操作とみなさない
+      const text = video.videoWidth && readQr(jsQR, video, video.videoWidth, video.videoHeight, 800);
+      if (text) {
+        stopCamera();
+        await addAccount(parseOtpauth(text));
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  } catch (e) {
+    current.stream?.getTracks().forEach((track) => track.stop());
+    if (camera && camera !== current) return;
+    const cancelled = !camera && e.name === 'AbortError';
+    stopCamera();
+    if (cancelled) return;
+    addError.textContent = e.name === 'NotAllowedError' ? 'カメラの使用が許可されていません'
+      : e.name === 'NotFoundError' ? 'カメラが見つかりません' : e.message;
+  }
+}
+$('scan').addEventListener('click', () => (camera ? stopCamera() : startCamera()));
+$('add-dialog').addEventListener('close', () => {
+  stopCamera();
+  $('add-form').reset();
+});
+
+$('pick-image').addEventListener('click', () => $('image-file').click());
+$('image-file').addEventListener('change', async (event) => {
+  const [file] = event.target.files;
+  if (!file) return;
+  stopCamera();
+  addError.textContent = '';
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode().catch(() => { throw new Error('画像を開けませんでした'); });
+    const jsQR = await loadQr();
+    const text = readQr(jsQR, image, image.naturalWidth, image.naturalHeight, 1600);
+    if (!text) throw new Error('画像から QR コードを読み取れませんでした');
+    await addAccount(parseOtpauth(text));
+  } catch (e) {
+    addError.textContent = e.message;
+  } finally {
+    URL.revokeObjectURL(url);
+    event.target.value = '';
+    canvas.width = canvas.height = 0;
+  }
+});
+
+// ---- 編集・削除 ----
+function openEdit(account) {
+  editing = account;
+  const form = $('edit-form');
+  form.querySelector('.error').textContent = '';
+  form.elements.issuer.value = account.issuer;
+  form.elements.name.value = account.name;
+  $('edit-dialog').showModal();
+}
+onSubmit($('edit-form'), async (fields) => {
+  const next = normalizeAccount({ ...editing, issuer: fields.issuer.value, name: fields.name.value });
+  await save(session.accounts.map((a) => (a === editing ? next : a)));
+  $('edit-dialog').close();
+});
+$('delete').addEventListener('click', async () => {
+  const label = editing.issuer || editing.name;
+  if (!confirm(`${label} を削除しますか？\n先にサービス側で2段階認証を解除しないと、ログインできなくなることがあります。`)) return;
+  try {
+    await save(session.accounts.filter((a) => a !== editing));
+    $('edit-dialog').close();
+    toast(`${label} を削除しました`);
+  } catch (e) {
+    $('edit-form').querySelector('.error').textContent = e.message;
+  }
+});
+
+// ---- 設定 ----
+$('open-settings').addEventListener('click', () => {
+  for (const form of $('settings-dialog').querySelectorAll('form')) {
+    form.reset();
+    form.querySelector('.error').textContent = '';
+  }
+  $('settings-dialog').showModal();
+});
+
+$('export').addEventListener('click', () => {
+  const url = URL.createObjectURL(new Blob([localStorage.getItem(STORAGE_KEY)], { type: 'application/json' }));
+  const now = new Date();
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+  Object.assign(document.createElement('a'), { href: url, download: `mfa-backup-${date}.json` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+});
+
+onSubmit($('import-form'), async (fields) => {
+  const { accounts } = await unseal(fields.password.value, await fields.file.files[0].text());
+  if (!session) return;
+  const merged = [...session.accounts];
+  for (const account of accounts.map(normalizeAccount)) {
+    if (!merged.some((a) => sameAccount(a, account))) merged.push(account);
+  }
+  const added = merged.length - session.accounts.length;
+  await save(merged);
+  $('settings-dialog').close();
+  toast(added ? `${added}件を復元しました` : '新しく追加されるアカウントはありませんでした');
+});
+
+onSubmit($('password-form'), async (fields) => {
+  checkNewPassword(fields.next.value, fields.confirm.value);
+  const next = fields.next.value;
+  await unseal(fields.current.value, localStorage.getItem(STORAGE_KEY)).catch(() => {
+    throw new Error('現在のパスワードが違います');
+  });
+  const newLock = await createLock(next);
+  if (!session) return;
+  await save(session.accounts, newLock);
+  $('settings-dialog').close();
+  toast('パスワードを変更しました。バックアップも取り直してください');
+});
+
+for (const button of document.querySelectorAll('[data-close]')) {
+  button.addEventListener('click', () => button.closest('dialog').close());
+}
+$('settings-dialog').addEventListener('close', () => {
+  for (const form of $('settings-dialog').querySelectorAll('form')) form.reset();
+});
+
+// ---- 起動 ----
+function refuse(title, note) {
+  $('gate-form').hidden = true;
+  $('reset').hidden = true;
+  $('gate-title').textContent = title;
+  $('gate-note').textContent = note;
+}
+
+showGate();
+if (window.top !== window.self) {
+  // 他サイトに埋め込まれ、重ねた画面で操作を誘導される攻撃（クリックジャッキング）を防ぐ
+  refuse('埋め込み表示では使えません', 'アドレスバーでこのアプリの URL を確認し、直接開いてください。');
+} else if (!globalThis.crypto?.subtle) {
+  refuse('この接続では使えません', '暗号化機能を使うため、https:// または http://localhost で開いてください。');
+}
+
+// CSP の Trusted Types で、許可するスクリプト URL を sw.js だけに限る
+const policy = window.trustedTypes?.createPolicy('sw', {
+  createScriptURL: (url) => {
+    if (url !== 'sw.js') throw new TypeError('許可されていないスクリプトです');
+    return url;
+  },
+});
+navigator.serviceWorker?.register(policy ? policy.createScriptURL('sw.js') : 'sw.js').catch(() => {});
