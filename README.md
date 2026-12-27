@@ -10,7 +10,7 @@ npm start
 
 http://localhost:8080 を開きます（Python 3 が必要）。アプリ自体に `npm install` は不要です。
 
-スマホで使うには、このフォルダを **HTTPS** の静的ホスティングに置き、ブラウザの「ホーム画面に追加」でインストールします。暗号化とカメラは HTTPS か localhost でしか動きません。
+スマホで使うには、このフォルダを **HTTPS** の静的ホスティングに置き、ブラウザの「ホーム画面に追加」でインストールします。暗号化とカメラは HTTPS か localhost でしか動きません。Cloudflare Pages での公開手順は [DEPLOY.md](DEPLOY.md) にあります。
 
 - **専用のドメインかサブドメインに置いてください。** 同じオリジンの他のページは、このアプリの保存データに触れられます。GitHub Pages の `ユーザー名.github.io/リポジトリ名` は、同じユーザーの全サイトとオリジンを共有します。
 - `_headers` は Cloudflare Pages と Netlify で有効なセキュリティヘッダーです。GitHub Pages では使われません。
