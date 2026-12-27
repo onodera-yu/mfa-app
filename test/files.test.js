@@ -33,6 +33,10 @@ test('公開用フォルダに必要なファイルだけが入る', () => {
   assert.deepEqual(built.sort(), [...cached, 'index.html', 'sw.js', '_headers', 'vendor/jsQR.LICENSE'].sort());
 });
 
+test('Cloudflare には dist/ だけを公開する', () => {
+  assert.match(read('wrangler.jsonc'), /"assets": \{ "directory": "\.\/dist" \}/);
+});
+
 test('危険な DOM 操作や外部 URL への通信を含まない', () => {
   for (const file of ['app.js', 'sw.js', ...readdirSync(new URL('lib/', root)).map((f) => `lib/${f}`)]) {
     assert.doesNotMatch(read(file), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|Math\.random|XMLHttpRequest|sendBeacon/, file);
