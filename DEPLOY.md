@@ -1,8 +1,8 @@
-# Cloudflare Pages で公開する
+# Cloudflare で公開する
 
-GitHub の `main` に取り込むたびに自動で公開されるようにする手順です。公開されるのはアプリのプログラムだけで、登録した秘密鍵は各端末の中にとどまります。
+GitHub の `main` に取り込むたびに、Cloudflare Workers の静的サイトとして自動で公開されるようにする手順です。公開されるのはアプリのプログラムだけで、登録した秘密鍵は各端末の中にとどまります。
 
-画面の名称は変わることがあります。違うときは [公式の手順](https://developers.cloudflare.com/pages/get-started/git-integration/) を確認してください。
+画面の名称は変わることがあります。違うときは [公式の手順](https://developers.cloudflare.com/workers/ci-cd/builds/) を確認してください。
 
 ## 1. アカウントを準備する
 
@@ -11,40 +11,37 @@ GitHub の `main` に取り込むたびに自動で公開されるようにす�
 
 ## 2. プロジェクトを作る
 
-1. Cloudflare の管理画面で **Workers & Pages** → **Create application** → **Pages** → **Connect to Git**（または **Import an existing Git repository**）を選びます。Workers の作成画面に進まないよう注意してください。
-2. GitHub と連携します。アクセスを許可するリポジトリは **Only select repositories** で、このリポジトリだけにします。
-3. 次のように設定します。
+1. Cloudflare の管理画面で **Workers & Pages** → **Create application** を選び、GitHub と連携してこのリポジトリを選びます。アクセスを許可するリポジトリは **Only select repositories** で、このリポジトリだけにします。
+2. 次のように設定して公開します。
 
 | 項目 | 値 |
 | --- | --- |
-| Project name | 好きな名前。`名前.pages.dev` が URL になります |
-| Production branch | `main` |
-| Framework preset | None |
-| Build command | `npm run build` |
-| Build output directory | `dist` |
-| Root directory | 空欄 |
-| 環境変数 `SKIP_DEPENDENCY_INSTALL` | `1`（公開に不要なテスト用ライブラリを入れない） |
+| プロジェクト名 | `mfa-app`（`wrangler.jsonc` の `name` と同じにする） |
+| 本番ブランチ | `main` |
+| ビルド コマンド | `npm run build` |
+| デプロイ コマンド | `npx wrangler deploy` |
+| ルート ディレクトリ | `/` |
+| ビルド変数 `SKIP_DEPENDENCY_INSTALL` | `1`（公開に不要なテスト用ライブラリを入れない） |
+| プレビューブランチのビルド | オフ（開発中の版を公開しない） |
 
-4. **Save and Deploy** を押し、完了を待ちます。
+公開するフォルダは `wrangler.jsonc` で `dist/` に決めています。このファイルを消すと、リポジトリ全体が公開されます。
 
-**URL は最初に決めてください。** URL が変わると別のアプリとして扱われ、登録は引き継がれません。
+**URL は登録を始める前に決めてください。** URL は `https://プロジェクト名.アカウントのサブドメイン.workers.dev` です。サブドメインにはメールアドレスの一部が使われていることがあります。URL が変わると別のアプリとして扱われ、登録は引き継がれません。
 
-## 3. プレビュー公開を止める
+## 3. GitHub との連携を確かめる
 
-初期設定では、`main` 以外のブランチも別の URL で誰でも見られる形で公開されます。プロジェクトの **Settings** → **Build** → **Branch control** で、Preview branch を **None** にします。
+設定画面に「Git アカウントから切断されています」と出ているときは、`main` に取り込んでも自動で公開されません。**設定** → **ビルド** の Git リポジトリの項目から接続し直します。
 
 ## 4. 公開結果を確かめる
 
-`https://名前.pages.dev` で次を確認します。
-
-- マスターパスワードの設定画面が表示される
-- 次のコマンドの結果に `x-frame-options: DENY` が含まれる（`_headers` が効いている）
+- ビルドログに `Read 19 files from the assets directory` のように、少ないファイル数と `dist` で終わるフォルダ名が出ている
+- 公開した URL で、マスターパスワードの設定画面が表示される
+- URL の末尾に `/package.json` を付けて開くと、中身が表示されない
+- 次のコマンドの結果に `x-frame-options: DENY` が含まれる（URL は置き換える）
 
 ```bash
-curl -sI https://名前.pages.dev/
+curl -sI https://公開したURL/
 ```
-
-- `https://名前.pages.dev/package.json` を開いても、`package.json` の中身が表示されない
 
 ## 5. スマホに入れる
 

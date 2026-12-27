@@ -1,0 +1,8 @@
+{
+  // 公開するのは npm run build が作る dist/ だけ。これがないと、リポジトリ全体が公開される。
+  "name": "mfa-app",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./dist" }
+}
