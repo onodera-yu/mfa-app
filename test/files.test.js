@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
@@ -17,6 +20,17 @@ test('オフライン用の一覧に配信ファイルの漏れがない', () =>
     './', 'app.js', 'style.css', 'manifest.webmanifest',
     ...inside('lib/', /\.js$/), ...inside('vendor/', /\.js$/), ...inside('icons/', /\.(png|svg)$/),
   ].sort());
+});
+
+test('公開用フォルダに必要なファイルだけが入る', () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL('scripts/build.js', root))]);
+  const dist = fileURLToPath(new URL('dist/', root));
+  const built = readdirSync(dist, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(dist, join(entry.parentPath, entry.name)).replaceAll('\\', '/'));
+  const list = read('sw.js').match(/FILES = \[([^\]]*)\]/)[1];
+  const cached = [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]).filter((file) => file !== './');
+  assert.deepEqual(built.sort(), [...cached, 'index.html', 'sw.js', '_headers', 'vendor/jsQR.LICENSE'].sort());
 });
 
 test('危険な DOM 操作や外部 URL への通信を含まない', () => {

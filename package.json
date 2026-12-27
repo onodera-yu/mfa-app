@@ -7,6 +7,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "python3 -m http.server 8080 --bind 127.0.0.1",
+    "build": "node scripts/build.js",
     "test": "node --test test/*.test.js",
     "test:unit": "node --test test/lib.test.js test/import.test.js test/files.test.js"
   },
