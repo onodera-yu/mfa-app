@@ -81,7 +81,9 @@ test('Authenticator: 暗号化なしの JSON とテキスト、16進数の秘密
 test('このアプリのバックアップは、不正な項目があれば全体を拒否する', async () => {
   const lock = await createLock('correct horse');
   const good = { issuer: 'ok', name: '', secret: SECRET, ...SHA1 };
-  assert.deepEqual((await read(await seal(lock, [good]), 'correct horse')).accounts, [good]);
+  const [{ id, updatedAt: _, ...rest }] = (await read(await seal(lock, [good]), 'correct horse')).accounts;
+  assert.deepEqual(rest, good);
+  assert.match(id, /^[0-9a-f]{32}$/);
   await assert.rejects(read(await seal(lock, [good, { ...good, period: -1 }]), 'correct horse'), /間隔/);
 });
 

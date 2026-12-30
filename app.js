@@ -1,5 +1,6 @@
 import { normalizeAccount, parseOtpauth, generateCode, counterAt } from './lib/otp.js';
 import { createLock, seal, unseal } from './lib/vault.js';
+import { normalizeVault, addAccounts, updateAccount, removeAccount, sameAccount } from './lib/records.js';
 import { readBackup, MAX_FILE } from './lib/import.js';
 
 const STORAGE_KEY = 'mfa-vault';
@@ -11,7 +12,7 @@ const MIN_PASSWORD = 12;
 const $ = (id) => document.getElementById(id);
 const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
 
-let session = null; // { lock, accounts } ロック解除中のみ存在
+let session = null; // { lock, accounts, deleted } ロック解除中のみ存在
 let rows = [];
 let editing = null;
 
@@ -58,22 +59,19 @@ function checkNewPassword(password, confirm) {
 }
 
 // 保存に成功してから画面側の状態を差し替える
-async function save(accounts, lock = session?.lock) {
+async function save({ accounts, deleted }, lock = session?.lock) {
   const current = session;
   if (!current) throw new Error('ロックされています');
-  const text = await seal(lock, accounts);
+  const text = await seal(lock, { accounts, deleted });
   if (session !== current) throw new Error('ロックされたため保存を中止しました');
   try {
     localStorage.setItem(STORAGE_KEY, text);
   } catch {
     throw new Error('端末に保存できませんでした。空き容量やブラウザの設定を確認してください');
   }
-  current.lock = lock;
-  current.accounts = accounts;
+  Object.assign(current, { lock, accounts, deleted });
   render();
 }
-
-const sameAccount = (a, b) => a.secret === b.secret && a.issuer === b.issuer && a.name === b.name;
 
 // ---- ロック画面 ----
 function showGate() {
@@ -117,16 +115,17 @@ onSubmit($('gate-form'), async () => {
   if (stored === null) {
     checkNewPassword(password, $('gate-confirm').value);
     const newLock = await createLock(password);
-    const text = await seal(newLock, []);
+    const text = await seal(newLock, { accounts: [], deleted: [] });
     // 別タブが先に作成していたら上書きしない
     if (localStorage.getItem(STORAGE_KEY) !== null) return showGate();
     localStorage.setItem(STORAGE_KEY, text);
-    session = { lock: newLock, accounts: [] };
+    session = { lock: newLock, accounts: [], deleted: [] };
     navigator.storage?.persist?.();
   } else {
     const opened = await unseal(password, stored);
+    const vault = await normalizeVault(opened);
     if (localStorage.getItem(STORAGE_KEY) !== stored) return showGate();
-    session = opened;
+    session = { lock: opened.lock, ...vault };
   }
   $('gate-form').reset();
   $('gate').hidden = true;
@@ -276,7 +275,7 @@ const addError = $('add-form').querySelector('.error');
 async function addAccount(account) {
   if (!session) return;
   if (session.accounts.some((a) => sameAccount(a, account))) throw new Error('このアカウントは登録済みです');
-  await save([...session.accounts, account]);
+  await save(await addAccounts(session, [account]));
   $('add-dialog').close();
   toast(`${account.issuer || account.name} を追加しました`);
 }
@@ -444,15 +443,14 @@ function openEdit(account) {
   $('edit-dialog').showModal();
 }
 onSubmit($('edit-form'), async (fields) => {
-  const next = normalizeAccount({ ...editing, issuer: fields.issuer.value, name: fields.name.value });
-  await save(session.accounts.map((a) => (a === editing ? next : a)));
+  await save(updateAccount(session, editing, { issuer: fields.issuer.value, name: fields.name.value }));
   $('edit-dialog').close();
 });
 $('delete').addEventListener('click', async () => {
   const label = editing.issuer || editing.name;
   if (!confirm(`${label} を削除しますか？\n先にサービス側で2段階認証を解除しないと、ログインできなくなることがあります。`)) return;
   try {
-    await save(session.accounts.filter((a) => a !== editing));
+    await save(removeAccount(session, editing));
     $('edit-dialog').close();
     toast(`${label} を削除しました`);
   } catch (e) {
@@ -484,12 +482,10 @@ onSubmit($('import-form'), async (fields) => {
   if (file.size > MAX_FILE) throw new Error('ファイルが大きすぎます');
   const { accounts, skipped, encrypted } = await readBackup(new Uint8Array(await file.arrayBuffer()), fields.password.value);
   if (!session) return;
-  const merged = [...session.accounts];
-  for (const account of accounts) {
-    if (!merged.some((a) => sameAccount(a, account))) merged.push(account);
-  }
-  const added = merged.length - session.accounts.length;
-  if (added) await save(merged);
+  const next = await addAccounts(session, accounts);
+  if (!session) return;
+  const added = next.accounts.length - session.accounts.length;
+  if (added) await save(next);
   const summary = added ? `${added}件を追加しました` : '新しく追加されるアカウントはありませんでした';
   const notes = [];
   if (skipped.length) {
@@ -514,7 +510,7 @@ onSubmit($('password-form'), async (fields) => {
   });
   const newLock = await createLock(next);
   if (!session) return;
-  await save(session.accounts, newLock);
+  await save(session, newLock);
   $('settings-dialog').close();
   toast('パスワードを変更しました。バックアップも取り直してください');
 });

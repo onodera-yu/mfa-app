@@ -1,8 +1,8 @@
 // 全ファイルを端末に保存し、オフラインで動かす。
 // ファイルを変更して公開するときは VERSION を必ず上げること。
-const VERSION = 'mfa-app-5';
+const VERSION = 'mfa-app-6';
 const FILES = [
-  './', 'style.css', 'app.js', 'lib/otp.js', 'lib/vault.js', 'lib/import.js', 'lib/argon2.js',
+  './', 'style.css', 'app.js', 'lib/otp.js', 'lib/vault.js', 'lib/records.js', 'lib/import.js', 'lib/argon2.js',
   'vendor/jsQR.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
