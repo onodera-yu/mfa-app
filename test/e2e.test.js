@@ -1,44 +1,17 @@
 // 実ブラウザで画面を操作するテスト。各テストは独立したブラウザ環境で並行して動く。
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, extname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
 import QRCode from 'qrcode';
 import { createLock, seal } from '../lib/vault.js';
 import { generateCode, counterAt } from '../lib/otp.js';
+import { serve, setup, unlock, add, count, locked, PASSWORD, SECRET } from './helpers.js';
 import { WINAUTH_ZIP, AUTHENTICATOR } from './fixtures.js';
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-const PASSWORD = 'test-password-1';
-const SECRET = 'JBSWY3DPEHPK3PXP';
 let browser, dir, qrPng;
-
-async function serve() {
-  const server = createServer(async (req, res) => {
-    const path = new URL(req.url, 'http://x').pathname;
-    if (path === '/frame-test') {
-      res.setHeader('content-type', 'text/html');
-      return res.end('<iframe src="/" width="400" height="700"></iframe>');
-    }
-    try {
-      const file = path === '/' ? 'index.html' : path.slice(1);
-      const body = await readFile(join(ROOT, file));
-      res.setHeader('content-type', TYPES[extname(file)] ?? 'text/plain');
-      res.end(body);
-    } catch {
-      res.statusCode = 404;
-      res.end();
-    }
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const close = () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
-  return { url: `http://localhost:${server.address().port}/`, close };
-}
 
 // QR を映し続ける擬似カメラ映像
 function cameraVideo(text) {
@@ -79,25 +52,6 @@ async function device(fn, { path = '' } = {}) {
   }
 }
 
-async function setup(page, password = PASSWORD) {
-  await page.fill('#gate-password', password);
-  await page.fill('#gate-confirm', password);
-  await page.click('#gate-submit');
-  await page.waitForSelector('#home:not([hidden])');
-}
-async function unlock(page, password = PASSWORD) {
-  await page.fill('#gate-password', password);
-  await page.click('#gate-submit');
-}
-async function add(page, issuer, name = 'taro', secret = SECRET) {
-  await page.click('#open-add');
-  await page.fill('#add-form [name=issuer]', issuer);
-  await page.fill('#add-form [name=name]', name);
-  await page.fill('#add-form [name=secret]', secret);
-  await page.click('#add-form .primary');
-}
-const count = (page, n) => page.waitForFunction((x) => document.querySelectorAll('#list li').length === x, n);
-const locked = (page) => page.waitForSelector('#gate:not([hidden])');
 async function restore(page, accounts, password = 'backup-password') {
   const text = await seal(await createLock(password), accounts);
   await page.click('#open-settings');
