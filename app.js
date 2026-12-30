@@ -1,8 +1,11 @@
 import { normalizeAccount, parseOtpauth, generateCode, counterAt } from './lib/otp.js';
-import { createLock, seal, unseal } from './lib/vault.js';
+import { createLock, seal, unseal, unsealWith, saltOf } from './lib/vault.js';
+import { normalizeVault, addAccounts, updateAccount, removeAccount, sameAccount, mergeVaults } from './lib/records.js';
 import { readBackup, MAX_FILE } from './lib/import.js';
+import { ONEDRIVE } from './lib/config.js';
 
 const STORAGE_KEY = 'mfa-vault';
+const CLOUD_KEY = 'mfa-cloud'; // 同期の状態だけを保存する（秘密は含まない）
 const SORT_KEY = 'mfa-sort'; // 並べ替えの種類だけを保存する（秘密は含まない）
 const HIDDEN_LOCK_MS = 60_000;
 const IDLE_LOCK_MS = 5 * 60_000;
@@ -11,7 +14,7 @@ const MIN_PASSWORD = 12;
 const $ = (id) => document.getElementById(id);
 const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
 
-let session = null; // { lock, accounts } ロック解除中のみ存在
+let session = null; // { lock, accounts, deleted } ロック解除中のみ存在
 let rows = [];
 let editing = null;
 
@@ -58,22 +61,22 @@ function checkNewPassword(password, confirm) {
 }
 
 // 保存に成功してから画面側の状態を差し替える
-async function save(accounts, lock = session?.lock) {
+async function save({ accounts, deleted }, lock = session?.lock) {
   const current = session;
   if (!current) throw new Error('ロックされています');
-  const text = await seal(lock, accounts);
+  const before = current.accounts;
+  const text = await seal(lock, { accounts, deleted });
+  if (current.accounts !== before) throw new Error('別の変更と重なりました。もう一度お試しください');
   if (session !== current) throw new Error('ロックされたため保存を中止しました');
   try {
     localStorage.setItem(STORAGE_KEY, text);
   } catch {
     throw new Error('端末に保存できませんでした。空き容量やブラウザの設定を確認してください');
   }
-  current.lock = lock;
-  current.accounts = accounts;
+  Object.assign(current, { lock, accounts, deleted });
+  if (cloud) setCloud({ ...cloud, dirty: true });
   render();
 }
-
-const sameAccount = (a, b) => a.secret === b.secret && a.issuer === b.issuer && a.name === b.name;
 
 // ---- ロック画面 ----
 function showGate() {
@@ -87,6 +90,7 @@ function showGate() {
   $('gate-confirm').required = isNew;
   $('gate-password').autocomplete = isNew ? 'new-password' : 'current-password';
   $('reset').hidden = isNew;
+  $('gate-sync').hidden = isNew || !cloud || !!token;
   $('gate-form').reset();
   $('gate-error').textContent = '';
   $('home').hidden = true;
@@ -117,27 +121,36 @@ onSubmit($('gate-form'), async () => {
   if (stored === null) {
     checkNewPassword(password, $('gate-confirm').value);
     const newLock = await createLock(password);
-    const text = await seal(newLock, []);
+    const text = await seal(newLock, { accounts: [], deleted: [] });
     // 別タブが先に作成していたら上書きしない
     if (localStorage.getItem(STORAGE_KEY) !== null) return showGate();
     localStorage.setItem(STORAGE_KEY, text);
-    session = { lock: newLock, accounts: [] };
+    session = { lock: newLock, accounts: [], deleted: [] };
+    if (cloud) setCloud({ dirty: true }); // 以前の同期の記録は、新しいデータには当てはまらない
     navigator.storage?.persist?.();
   } else {
     const opened = await unseal(password, stored);
+    const vault = await normalizeVault(opened);
     if (localStorage.getItem(STORAGE_KEY) !== stored) return showGate();
-    session = opened;
+    session = { lock: opened.lock, ...vault };
   }
   $('gate-form').reset();
   $('gate').hidden = true;
   $('home').hidden = false;
   touch();
   render();
+  showCloud();
+  // ログイン画面から戻った直後なら、続けて同期する
+  if (syncOnUnlock) {
+    syncOnUnlock = false;
+    reportSync(runSync(password)); // 通信の完了は待たない
+  }
 });
 
 $('reset').addEventListener('click', () => {
   if (!confirm('パスワードは復元できません。この端末の登録をすべて削除して最初からやり直しますか？')) return;
   localStorage.removeItem(STORAGE_KEY);
+  setCloud(null);
   showGate();
 });
 
@@ -276,7 +289,7 @@ const addError = $('add-form').querySelector('.error');
 async function addAccount(account) {
   if (!session) return;
   if (session.accounts.some((a) => sameAccount(a, account))) throw new Error('このアカウントは登録済みです');
-  await save([...session.accounts, account]);
+  await save(await addAccounts(session, [account]));
   $('add-dialog').close();
   toast(`${account.issuer || account.name} を追加しました`);
 }
@@ -444,15 +457,14 @@ function openEdit(account) {
   $('edit-dialog').showModal();
 }
 onSubmit($('edit-form'), async (fields) => {
-  const next = normalizeAccount({ ...editing, issuer: fields.issuer.value, name: fields.name.value });
-  await save(session.accounts.map((a) => (a === editing ? next : a)));
+  await save(updateAccount(session, editing, { issuer: fields.issuer.value, name: fields.name.value }));
   $('edit-dialog').close();
 });
 $('delete').addEventListener('click', async () => {
   const label = editing.issuer || editing.name;
   if (!confirm(`${label} を削除しますか？\n先にサービス側で2段階認証を解除しないと、ログインできなくなることがあります。`)) return;
   try {
-    await save(session.accounts.filter((a) => a !== editing));
+    await save(removeAccount(session, editing));
     $('edit-dialog').close();
     toast(`${label} を削除しました`);
   } catch (e) {
@@ -484,12 +496,10 @@ onSubmit($('import-form'), async (fields) => {
   if (file.size > MAX_FILE) throw new Error('ファイルが大きすぎます');
   const { accounts, skipped, encrypted } = await readBackup(new Uint8Array(await file.arrayBuffer()), fields.password.value);
   if (!session) return;
-  const merged = [...session.accounts];
-  for (const account of accounts) {
-    if (!merged.some((a) => sameAccount(a, account))) merged.push(account);
-  }
-  const added = merged.length - session.accounts.length;
-  if (added) await save(merged);
+  const next = await addAccounts(session, accounts);
+  if (!session) return;
+  const added = next.accounts.length - session.accounts.length;
+  if (added) await save(next);
   const summary = added ? `${added}件を追加しました` : '新しく追加されるアカウントはありませんでした';
   const notes = [];
   if (skipped.length) {
@@ -514,7 +524,7 @@ onSubmit($('password-form'), async (fields) => {
   });
   const newLock = await createLock(next);
   if (!session) return;
-  await save(session.accounts, newLock);
+  await save(session, newLock);
   $('settings-dialog').close();
   toast('パスワードを変更しました。バックアップも取り直してください');
 });
@@ -526,20 +536,191 @@ $('settings-dialog').addEventListener('close', () => {
   for (const form of $('settings-dialog').querySelectorAll('form')) form.reset();
 });
 
+// ---- 保存先と同期 ----
+// cloud = { eTag, salt, lastSync, dirty }: 最後に同期したファイルの版と鍵の目印、日時、未同期の変更の有無
+const APP_URL = new URL('./', location.href).href;
+const cloudAvailable = ONEDRIVE.urls.includes(APP_URL);
+let cloud = loadCloud();
+let token = null; // メモリにだけ置く
+let syncOnUnlock = false;
+let syncing = false;
+
+function loadCloud() {
+  if (!cloudAvailable) return null;
+  try {
+    return JSON.parse(localStorage.getItem(CLOUD_KEY));
+  } catch {
+    return null; // 壊れていたら、つないでいない状態に戻す
+  }
+}
+addEventListener('storage', (event) => {
+  if (event.key !== CLOUD_KEY && event.key !== null) return;
+  cloud = loadCloud(); // 別タブでの同期や変更に合わせる
+  showCloud();
+});
+
+function setCloud(next) {
+  cloud = next;
+  try {
+    if (next) localStorage.setItem(CLOUD_KEY, JSON.stringify(next));
+    else localStorage.removeItem(CLOUD_KEY);
+  } catch {
+    // 記録できなくても、次回の同期で全体を統合し直すだけで済む
+  }
+  if (!next) token = null;
+  showCloud();
+}
+
+function showCloud() {
+  const last = cloud?.lastSync
+    ? `最終同期: ${new Date(cloud.lastSync).toLocaleString('ja', { dateStyle: 'medium', timeStyle: 'short' })}`
+    : 'まだ同期していません';
+  const status = cloud ? `OneDrive ${last}${cloud.dirty ? '（未同期の変更があります）' : ''}` : '';
+  $('sync-status').textContent = $('storage-status').textContent = status;
+  $('sync-bar').hidden = !cloud;
+  $('sync').classList.toggle('primary', !!cloud?.dirty);
+  $('storage-section').hidden = !cloudAvailable;
+  $('storage').value = cloud ? 'onedrive' : 'local';
+}
+
+// 通信用のコードは、使うときだけ読み込む
+const loadDrive = () => import('./lib/onedrive.js');
+async function login() {
+  await (await loadDrive()).startLogin(ONEDRIVE.clientId, APP_URL);
+}
+
+class PasswordNeeded extends Error {}
+
+// 取得 → 統合 → 保存。先に端末へ保存するので、途中で失敗しても登録は失われない
+async function sync(password) {
+  const drive = await loadDrive();
+  const current = session;
+  const check = () => { if (!current || session !== current) throw new Error('ロックされたため同期を中止しました'); };
+  const same = (a, b) => JSON.stringify([a.accounts, a.deleted]) === JSON.stringify([b.accounts, b.deleted]);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const file = await drive.findFile(token);
+    check();
+    let changed = !file || cloud.dirty;
+    // 前回の同期から更新されていなければ、その内容はすでに端末にある
+    if (file && file.eTag !== cloud.eTag) {
+      const text = await drive.download(file);
+      check();
+      const salt = saltOf(text);
+      let { lock } = current;
+      let content;
+      if (salt === lock.salt) {
+        content = await unsealWith(lock, text);
+      } else {
+        if (!password) throw new PasswordNeeded();
+        const opened = await unseal(password, text).catch((e) => {
+          throw e.message === 'パスワードが違います' ? new PasswordNeeded(e.message) : e;
+        });
+        content = opened;
+        // OneDrive 側が前回の鍵のままなら、この端末でパスワードを変えている。それ以外は OneDrive 側に揃える
+        if (salt !== cloud.salt) lock = opened.lock;
+      }
+      const remote = await normalizeVault(content);
+      check();
+      const merged = mergeVaults(remote, current);
+      const adopted = lock !== current.lock;
+      if (adopted || !same(merged, current)) await save(merged, lock);
+      changed = salt !== current.lock.salt || !same(merged, remote);
+    }
+    const { accounts, deleted, lock } = current;
+    let eTag = file?.eTag;
+    if (changed) {
+      const text = await seal(lock, { accounts, deleted });
+      check();
+      eTag = await drive.upload(token, text, file?.eTag);
+      if (!eTag) continue; // 他の端末が先に更新したので、読み直して統合する
+    }
+    if (!cloud) return;
+    // 送信中に変更があれば、未同期のまま残す
+    setCloud({ eTag, salt: lock.salt, lastSync: Date.now(), dirty: current.accounts !== accounts || current.lock !== lock });
+    return;
+  }
+  throw new Error('他の端末の更新と重なりました。もう一度同期してください');
+}
+
+async function runSync(password) {
+  if (syncing || !session || !cloud) return;
+  const { isValid } = await loadDrive();
+  if (!isValid(token)) return login();
+  syncing = true;
+  $('sync').disabled = true;
+  try {
+    await sync(password);
+    if ($('sync-dialog').open) $('sync-dialog').close();
+    toast('同期しました');
+  } catch (e) {
+    if (!session) return;
+    if (e instanceof PasswordNeeded && !$('sync-dialog').open) {
+      $('sync-form').reset();
+      $('sync-form').querySelector('.error').textContent = '';
+      $('sync-dialog').showModal();
+    } else if ($('sync-dialog').open) {
+      throw e;
+    } else {
+      $('sync-status').textContent = `同期できませんでした: ${e.message}`;
+    }
+  } finally {
+    syncing = false;
+    $('sync').disabled = false;
+  }
+}
+
+const reportSync = (promise) => promise.catch((e) => { $('sync-status').textContent = e.message; });
+$('sync').addEventListener('click', () => reportSync(runSync()));
+$('gate-sync').addEventListener('click', () => login().catch((e) => { $('gate-error').textContent = e.message; }));
+onSubmit($('sync-form'), (fields) => runSync(fields.password.value));
+$('sync-dialog').addEventListener('close', () => $('sync-form').reset());
+
+$('storage').addEventListener('change', () => {
+  const wanted = $('storage').value;
+  showCloud(); // 切り替えが済むまで、表示は今の保存先のままにする
+  if (wanted === 'local') {
+    if (cloud && confirm('OneDrive との同期をやめますか？\nOneDrive のファイルは残ります。不要なら OneDrive で削除してください。')) setCloud(null);
+  } else if (confirm('Microsoft のログイン画面に移動します。戻ったら、もう一度マスターパスワードを入力してください。')) {
+    login().catch((e) => { $('storage-status').textContent = e.message; });
+  }
+});
+
+// Microsoft のログイン画面から戻ったとき
+async function resumeLogin() {
+  if (!cloudAvailable || !location.hash.includes('state=')) return;
+  $('gate-submit').disabled = true;
+  try {
+    token = await (await loadDrive()).finishLogin(ONEDRIVE.clientId, APP_URL);
+    if (!token) return;
+    if (!cloud) setCloud({ dirty: true });
+    syncOnUnlock = true;
+    $('gate-sync').hidden = true;
+    $('gate-note').textContent = 'OneDrive に接続しました。マスターパスワードを入力すると同期します。';
+  } catch (e) {
+    $('gate-error').textContent = e.message;
+  } finally {
+    $('gate-submit').disabled = false;
+  }
+}
+
 // ---- 起動 ----
 function refuse(title, note) {
   $('gate-form').hidden = true;
   $('reset').hidden = true;
+  $('gate-sync').hidden = true;
   $('gate-title').textContent = title;
   $('gate-note').textContent = note;
 }
 
 showGate();
+showCloud();
 if (window.top !== window.self) {
   // 他サイトに埋め込まれ、重ねた画面で操作を誘導される攻撃（クリックジャッキング）を防ぐ
   refuse('埋め込み表示では使えません', 'アドレスバーでこのアプリの URL を確認し、直接開いてください。');
 } else if (!globalThis.crypto?.subtle) {
   refuse('この接続では使えません', '暗号化機能を使うため、https:// または http://localhost で開いてください。');
+} else {
+  resumeLogin();
 }
 
 // CSP の Trusted Types で、許可するスクリプト URL を sw.js だけに限る

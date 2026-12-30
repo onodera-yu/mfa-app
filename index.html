@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types sw">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' https://login.microsoftonline.com https://graph.microsoft.com https://my.microsoftpersonalcontent.com https://*.1drv.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types sw">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#eef2f1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#101817" media="(prefers-color-scheme: dark)">
@@ -31,6 +31,7 @@
     <p class="error" id="gate-error" role="alert"></p>
     <button class="primary" id="gate-submit"></button>
   </form>
+  <button id="gate-sync" hidden>OneDrive と同期して開く</button>
   <button class="link danger" id="reset">パスワードを忘れた場合</button>
 </main>
 
@@ -41,6 +42,10 @@
     <button id="lock">ロック</button>
     <button class="primary" id="open-add">追加</button>
   </header>
+  <div id="sync-bar" class="sync-bar" hidden>
+    <p id="sync-status" role="status"></p>
+    <button id="sync">同期</button>
+  </div>
   <div id="controls" class="controls">
     <input id="search" type="search" placeholder="サービス名・アカウント名で検索" aria-label="検索" autocomplete="off">
     <select id="filter" aria-label="サービスで絞り込み" autocomplete="off"></select>
@@ -103,6 +108,17 @@
 
 <dialog id="settings-dialog" aria-labelledby="settings-title">
   <h2 id="settings-title">設定</h2>
+  <section id="storage-section" hidden>
+    <h3>保存先</h3>
+    <label>登録データの保存先
+      <select id="storage" autocomplete="off">
+        <option value="local">この端末のみ</option>
+        <option value="onedrive">この端末と OneDrive</option>
+      </select>
+    </label>
+    <p>OneDrive（個人用アカウント）を選ぶと、「同期」を押したときに複数の端末で同じ登録を使えます。送るのは暗号化したデータだけです。2台目以降は、1台目と同じマスターパスワードで始めてください。</p>
+    <p id="storage-status" role="status"></p>
+  </section>
   <section>
     <h3>バックアップ</h3>
     <p>現在のマスターパスワードで暗号化したファイルを保存します。</p>
@@ -126,6 +142,19 @@
     <button>変更する</button>
   </form>
   <div class="row end"><button type="button" data-close>閉じる</button></div>
+</dialog>
+
+<dialog id="sync-dialog" aria-labelledby="sync-title">
+  <h2 id="sync-title">OneDrive のデータを開く</h2>
+  <form id="sync-form">
+    <p class="note">OneDrive のデータには別のパスワードが使われています。最後に同期した端末のマスターパスワードを入力してください。以後はこの端末も同じパスワードになります。この端末でパスワードを変えた直後なら、変更前のものを入力してください。</p>
+    <label>OneDrive のデータのパスワード <input name="password" type="password" autocomplete="off" required></label>
+    <p class="error" role="alert"></p>
+    <div class="row end">
+      <button type="button" data-close>キャンセル</button>
+      <button class="primary">同期する</button>
+    </div>
+  </form>
 </dialog>
 
 <div id="toast" role="status"></div>
